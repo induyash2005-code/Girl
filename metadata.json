@@ -1,0 +1,6 @@
+{
+  "name": "Aether Vox",
+  "description": "Real-time natural female voice DSP engine and Xposed/LSPatch AudioRecord hook with live crimson and gold PCM visualizer.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Aether Vox</string>
+    <string name="xposed_description">Real-time natural female voice pitch &amp; formant DSP hook for AudioRecord (WePlay &amp; VoIP apps)</string>
+    <string name="live_hook_title">Live Female Voice Hook</string>
+    <string name="earphone_test_title">Live Earphone Test</string>
+    <string name="mic_permission_rationale">Microphone access is required for Live Earphone Test and real-time PCM waveform visualization.</string>
+</resources>
