@@ -2,13 +2,16 @@ package com.example.dsp
 
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.floor
 
 /**
- * Lock-free, zero-allocation Hann-windowed Overlap-Add (OLA) granular pitch shifter.
+ * Lock-free, zero-allocation Phase-Locked WSOLA (Waveform-Similarity Overlap-Add)
+ * Hann-windowed granular pitch shifter.
  *
- * Uses two 180-degree phase-offset Hann-windowed delay grains reading from a circular ring buffer
- * with linear fractional interpolation. Because hann(p) + hann(p + 0.5) == 1.0 identically,
- * crossfading between the two grains preserves constant energy without metallic amplitude flutter.
+ * Uses two 180-degree out-of-phase Hann-windowed read pointers advancing at `pitchRatio`.
+ * Whenever a grain completes its Hann fade-out (amplitude == 0.0), its read pointer
+ * repositions behind `writePos` and locks onto the waveform lag with highest cross-correlation
+ * to the active grain, eliminating phase cancellation and metallic/robotic artifacts.
  */
 class GranularPitchShifter(
     private val ringCapacity: Int = 8192
@@ -17,9 +20,12 @@ class GranularPitchShifter(
     private val ring = FloatArray(ringCapacity)
 
     private var writePos = 0
-    private var grainPhase = 0.0f
+    private var readPosA = 0.0f
+    private var readPosB = 0.0f
+    private var phaseA = 0.0f
+    private var phaseB = 0.5f
+    private var initialized = false
 
-    // Pre-computed 512-entry Hann lookup table for fast real-time window evaluation
     private val hannLutSize = 512
     private val hannLut = FloatArray(hannLutSize) { i ->
         val p = i.toFloat() / hannLutSize.toFloat()
@@ -31,48 +37,111 @@ class GranularPitchShifter(
     }
 
     fun process(sample: Float, pitchRatio: Float, sampleRate: Int): Float {
-        // Store incoming sample into circular delay ring
-        ring[writePos] = sample
+        ring[writePos and mask] = sample
 
-        // Bypass quickly if ratio is effectively unity
         if (pitchRatio in 0.995f..1.005f) {
-            writePos = (writePos + 1) and mask
+            writePos++
+            initialized = false
             return sample
         }
 
-        // ~26ms grain window tuned for natural human vocal pitch periods across 16kHz–48kHz
-        val grainSize = (sampleRate * 0.026f).coerceIn(256f, 2048f)
+        // ~24ms grain window (scales cleanly from 16kHz to 48kHz)
+        val grainSamples = (sampleRate * 0.024f).toInt().coerceIn(256, 1536)
+        val phaseStep = 1.0f / grainSamples.toFloat()
 
-        // Delay rate delta: positive pitch ratio reads faster than write pointer,
-        // meaning delay shrinks at (pitchRatio - 1.0) samples per sample.
-        // Phase step per sample = (pitchRatio - 1.0) / grainSize.
-        val phaseStep = (pitchRatio - 1.0f) / grainSize
+        if (!initialized) {
+            val baseStart = writePos - grainSamples * 1.25f
+            readPosA = baseStart
+            readPosB = baseStart + grainSamples * 0.5f * pitchRatio
+            phaseA = 0.0f
+            phaseB = 0.5f
+            initialized = true
+        }
 
-        val phaseA = grainPhase
-        val phaseB = phaseA + 0.5f - if (phaseA >= 0.5f) 1.0f else 0.0f
+        // Advance both read pointers at exact pitchRatio speed
+        readPosA += pitchRatio
+        readPosB += pitchRatio
 
-        val delayA = phaseA * grainSize + 2.0f
-        val delayB = phaseB * grainSize + 2.0f
+        // Keep read pointers strictly behind writePos
+        val maxRead = writePos - 4.0f
+        if (readPosA > maxRead) readPosA = maxRead
+        if (readPosB > maxRead) readPosB = maxRead
 
-        val sampleA = readInterpolated(delayA)
-        val sampleB = readInterpolated(delayB)
+        val sA = readInterpolated(readPosA)
+        val sB = readInterpolated(readPosB)
+        val out = sA * lookupHann(phaseA) + sB * lookupHann(phaseB)
 
-        val winA = lookupHann(phaseA)
-        val winB = lookupHann(phaseB)
+        phaseA += phaseStep
+        phaseB += phaseStep
 
-        var nextPhase = grainPhase + phaseStep
-        if (nextPhase >= 1.0f) nextPhase -= 1.0f
-        if (nextPhase < 0.0f) nextPhase += 1.0f
-        grainPhase = nextPhase
+        if (phaseA >= 1.0f) {
+            phaseA -= 1.0f
+            readPosA = findPhaseLockedStart(
+                referenceReadPos = readPosB,
+                grainSamples = grainSamples,
+                pitchRatio = pitchRatio,
+                sampleRate = sampleRate
+            )
+        }
 
-        writePos = (writePos + 1) and mask
-        return sampleA * winA + sampleB * winB
+        if (phaseB >= 1.0f) {
+            phaseB -= 1.0f
+            readPosB = findPhaseLockedStart(
+                referenceReadPos = readPosA,
+                grainSamples = grainSamples,
+                pitchRatio = pitchRatio,
+                sampleRate = sampleRate
+            )
+        }
+
+        writePos++
+        return out
     }
 
-    private fun readInterpolated(delaySamples: Float): Float {
-        val readPos = writePos - delaySamples
-        val idx0 = kotlin.math.floor(readPos).toInt()
-        val frac = readPos - idx0
+    /**
+     * Searches a ~14ms neighborhood behind the nominal reset position to find the
+     * waveform alignment matching the currently active grain's local phase.
+     */
+    private fun findPhaseLockedStart(
+        referenceReadPos: Float,
+        grainSamples: Int,
+        pitchRatio: Float,
+        sampleRate: Int
+    ): Float {
+        val margin = ((pitchRatio - 1.0f).coerceAtLeast(0.15f) * grainSamples) + 32f
+        val nominalStart = (writePos - margin).toInt()
+        val refCenter = referenceReadPos.toInt()
+        val searchLagMax = (sampleRate * 0.014f).toInt().coerceIn(96, 512)
+        val templateLen = (sampleRate * 0.004f).toInt().coerceIn(32, 128)
+        val step = 2
+
+        var bestDelta = 0
+        var bestScore = Float.NEGATIVE_INFINITY
+
+        var delta = 0
+        while (delta <= searchLagMax) {
+            val candBase = nominalStart - delta
+            var score = 0.0f
+            var k = 0
+            while (k < templateLen) {
+                val r = ring[(refCenter - k) and mask]
+                val c = ring[(candBase - k) and mask]
+                score += r * c
+                k += step
+            }
+            if (score > bestScore) {
+                bestScore = score
+                bestDelta = delta
+            }
+            delta += 2
+        }
+
+        return (nominalStart - bestDelta).toFloat()
+    }
+
+    private fun readInterpolated(pos: Float): Float {
+        val idx0 = floor(pos).toInt()
+        val frac = pos - idx0
         val s0 = ring[idx0 and mask]
         val s1 = ring[(idx0 + 1) and mask]
         return s0 + (s1 - s0) * frac
@@ -86,6 +155,10 @@ class GranularPitchShifter(
     fun reset() {
         ring.fill(0f)
         writePos = 0
-        grainPhase = 0f
+        readPosA = 0f
+        readPosB = 0f
+        phaseA = 0f
+        phaseB = 0.5f
+        initialized = false
     }
 }

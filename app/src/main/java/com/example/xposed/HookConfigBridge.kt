@@ -21,7 +21,6 @@ import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Lock-free parameter bridge running inside the hooked target app process.
- * AudioRecord.read() threads read [currentParams] directly with zero IPC or locking.
  */
 object HookConfigBridge {
     @Volatile
@@ -69,10 +68,8 @@ object HookConfigBridge {
         val appCtx = context.applicationContext ?: context
         appContext = appCtx
 
-        // Initial synchronous fetch off main audio path
         executor.execute { refreshFromProviderOrPrefs() }
 
-        // Instantaneous ContentObserver sync when Aether Vox sliders move
         runCatching {
             val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
                 override fun onChange(selfChange: Boolean) {
@@ -86,7 +83,6 @@ object HookConfigBridge {
             )
         }
 
-        // Broadcast listener for immediate zero-latency slider updates
         runCatching {
             val receiver = object : BroadcastReceiver() {
                 override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -103,7 +99,6 @@ object HookConfigBridge {
             }
         }
 
-        // Periodic fallback poll + telemetry heartbeat every 1.2s
         executor.scheduleWithFixedDelay({
             refreshFromProviderOrPrefs()
             pushTelemetryHeartbeat()
@@ -115,6 +110,8 @@ object HookConfigBridge {
         val pitch = intent.getFloatExtra(AetherVoxContract.COL_PITCH_RATIO, currentParams.pitchRatio)
         val hpf = intent.getFloatExtra(AetherVoxContract.COL_HIGH_PASS_HZ, currentParams.highPassCutoffHz)
         val peak = intent.getFloatExtra(AetherVoxContract.COL_PEAKING_DB, currentParams.peakingGainDb)
+        val chestCut = intent.getFloatExtra(AetherVoxContract.COL_CHEST_CUT_DB, currentParams.chestCutDb)
+        val airBoost = intent.getFloatExtra(AetherVoxContract.COL_AIR_BOOST_DB, currentParams.airBoostDb)
         val gain = intent.getFloatExtra(AetherVoxContract.COL_MIC_GAIN, currentParams.micGain)
         val bypass = intent.getBooleanExtra(AetherVoxContract.COL_BYPASS, currentParams.bypass)
         val pkgs = intent.getStringExtra(AetherVoxContract.COL_TARGET_PACKAGES)
@@ -124,6 +121,8 @@ object HookConfigBridge {
             pitchRatio = pitch,
             highPassCutoffHz = hpf,
             peakingGainDb = peak,
+            chestCutDb = chestCut,
+            airBoostDb = airBoost,
             micGain = gain,
             bypass = bypass
         ).normalized()
@@ -143,6 +142,10 @@ object HookConfigBridge {
                         val pitch = c.getFloat(c.getColumnIndexOrThrow(AetherVoxContract.COL_PITCH_RATIO))
                         val hpf = c.getFloat(c.getColumnIndexOrThrow(AetherVoxContract.COL_HIGH_PASS_HZ))
                         val peak = c.getFloat(c.getColumnIndexOrThrow(AetherVoxContract.COL_PEAKING_DB))
+                        val chestCutIdx = c.getColumnIndex(AetherVoxContract.COL_CHEST_CUT_DB)
+                        val airBoostIdx = c.getColumnIndex(AetherVoxContract.COL_AIR_BOOST_DB)
+                        val chestCut = if (chestCutIdx >= 0) c.getFloat(chestCutIdx) else -3.5f
+                        val airBoost = if (airBoostIdx >= 0) c.getFloat(airBoostIdx) else 2.5f
                         val gain = c.getFloat(c.getColumnIndexOrThrow(AetherVoxContract.COL_MIC_GAIN))
                         val bypass = c.getInt(c.getColumnIndexOrThrow(AetherVoxContract.COL_BYPASS)) == 1
                         val pkgs = c.getString(c.getColumnIndexOrThrow(AetherVoxContract.COL_TARGET_PACKAGES))
@@ -152,6 +155,8 @@ object HookConfigBridge {
                             pitchRatio = pitch,
                             highPassCutoffHz = hpf,
                             peakingGainDb = peak,
+                            chestCutDb = chestCut,
+                            airBoostDb = airBoost,
                             micGain = gain,
                             bypass = bypass
                         ).normalized()
@@ -169,15 +174,16 @@ object HookConfigBridge {
             if (queried) return
         }
 
-        // Fallback to XSharedPreferences (rooted LSPosed / world-readable prefs)
         runCatching {
             val prefs = xPrefs ?: return
             prefs.reload()
             val enabled = prefs.getBoolean(AetherVoxContract.COL_ENABLED, true)
-            val pitch = prefs.getFloat(AetherVoxContract.COL_PITCH_RATIO, 1.38f)
-            val hpf = prefs.getFloat(AetherVoxContract.COL_HIGH_PASS_HZ, 380f)
+            val pitch = prefs.getFloat(AetherVoxContract.COL_PITCH_RATIO, 1.52f)
+            val hpf = prefs.getFloat(AetherVoxContract.COL_HIGH_PASS_HZ, 290f)
             val peak = prefs.getFloat(AetherVoxContract.COL_PEAKING_DB, 6.0f)
-            val gain = prefs.getFloat(AetherVoxContract.COL_MIC_GAIN, 1.15f)
+            val chestCut = prefs.getFloat(AetherVoxContract.COL_CHEST_CUT_DB, -3.5f)
+            val airBoost = prefs.getFloat(AetherVoxContract.COL_AIR_BOOST_DB, 2.5f)
+            val gain = prefs.getFloat(AetherVoxContract.COL_MIC_GAIN, 1.20f)
             val bypass = prefs.getBoolean(AetherVoxContract.COL_BYPASS, false)
             val pkgs = prefs.getString(AetherVoxContract.COL_TARGET_PACKAGES, AetherVoxContract.DEFAULT_TARGET_PACKAGE)
 
@@ -186,6 +192,8 @@ object HookConfigBridge {
                 pitchRatio = pitch,
                 highPassCutoffHz = hpf,
                 peakingGainDb = peak,
+                chestCutDb = chestCut,
+                airBoostDb = airBoost,
                 micGain = gain,
                 bypass = bypass
             ).normalized()

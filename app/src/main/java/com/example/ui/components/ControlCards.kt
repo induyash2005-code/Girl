@@ -9,33 +9,38 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.BatterySaver
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Layers
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -46,7 +51,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -88,13 +92,17 @@ fun MasterHookCard(
     bypass: Boolean,
     telemetry: HookTelemetryState,
     hookLiveNow: Boolean,
-    onToggleEnabled: (Boolean) -> Unit
+    isBackgroundServiceRunning: Boolean,
+    onToggleEnabled: (Boolean) -> Unit,
+    onToggleBackgroundService: (Boolean) -> Unit,
+    onOpenBatterySettings: () -> Unit
 ) {
     val badgeColor by animateColorAsState(
         targetValue = when {
             !enabled -> TextMuted
             hookLiveNow -> ActiveEmerald
-            else -> GoldAccent
+            isBackgroundServiceRunning -> GoldAccent
+            else -> CrimsonRed
         },
         label = "hook_badge_color"
     )
@@ -103,7 +111,8 @@ fun MasterHookCard(
         !enabled -> "HOOK PAUSED"
         hookLiveNow -> "ACTIVE HOOK · ${telemetry.lastHookedPackage} (${telemetry.sampleRateHz / 1000}kHz)"
         bypass -> "HOOK ARMED · BYPASS"
-        else -> "HOOK ARMED · LSPATCH READY"
+        isBackgroundServiceRunning -> "BACKGROUND HOOK ACTIVE · READY"
+        else -> "HOOK ARMED · TAP BACKGROUND KEEP-ALIVE"
     }
 
     Surface(
@@ -215,13 +224,73 @@ fun MasterHookCard(
                     )
                 }
             }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Background Keep-Alive Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(SurfaceElevated)
+                    .border(1.dp, BorderSubtle, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Keep Working in Background",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = if (isBackgroundServiceRunning) {
+                            "Foreground service running · quick controls in notification"
+                        } else {
+                            "Enable to keep hook & earphone test alive across apps"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isBackgroundServiceRunning) ActiveEmerald else TextMuted
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    IconButton(
+                        onClick = onOpenBatterySettings,
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.BatterySaver,
+                            contentDescription = "Allow unrestricted background battery",
+                            tint = GoldAccent
+                        )
+                    }
+                    Switch(
+                        checked = isBackgroundServiceRunning,
+                        onCheckedChange = onToggleBackgroundService,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("background_service_switch"),
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = GoldAccent,
+                            checkedTrackColor = ActiveEmerald.copy(alpha = 0.6f),
+                            uncheckedThumbColor = TextSecondary,
+                            uncheckedTrackColor = OledBlack
+                        )
+                    )
+                }
+            }
         }
     }
 }
 
 @Composable
 fun VoicePresetsSection(
-    selectedPreset: VoicePreset,
+    selectedPreset: VoicePreset?,
     bypassActive: Boolean,
     onSelectPreset: (VoicePreset) -> Unit
 ) {
@@ -238,48 +307,38 @@ fun VoicePresetsSection(
                 modifier = Modifier.size(18.dp)
             )
             Text(
-                text = "VOICE PRESETS",
+                text = "FEMALE VOICE PRESETS (6 PROFILES)",
                 style = MaterialTheme.typography.labelMedium,
                 color = GoldAccent
             )
         }
 
-        val presets = VoicePreset.entries
+        val femalePresets = VoicePreset.entries.filter { !it.isBypass }
+        val bypassPreset = VoicePreset.BYPASS
+
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                PresetTile(
-                    preset = presets[0],
-                    selected = selectedPreset == presets[0] && !bypassActive,
-                    onClick = { onSelectPreset(presets[0]) },
-                    modifier = Modifier.weight(1f)
-                )
-                PresetTile(
-                    preset = presets[1],
-                    selected = selectedPreset == presets[1] && !bypassActive,
-                    onClick = { onSelectPreset(presets[1]) },
-                    modifier = Modifier.weight(1f)
-                )
+            femalePresets.chunked(2).forEach { pair ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    pair.forEach { preset ->
+                        PresetTile(
+                            preset = preset,
+                            selected = selectedPreset == preset && !bypassActive,
+                            onClick = { onSelectPreset(preset) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                PresetTile(
-                    preset = presets[2],
-                    selected = selectedPreset == presets[2] && !bypassActive,
-                    onClick = { onSelectPreset(presets[2]) },
-                    modifier = Modifier.weight(1f)
-                )
-                PresetTile(
-                    preset = presets[3],
-                    selected = bypassActive || selectedPreset == presets[3],
-                    onClick = { onSelectPreset(presets[3]) },
-                    modifier = Modifier.weight(1f)
-                )
-            }
+
+            PresetTile(
+                preset = bypassPreset,
+                selected = bypassActive || selectedPreset == bypassPreset,
+                onClick = { onSelectPreset(bypassPreset) },
+                modifier = Modifier.fillMaxWidth()
+            )
         }
     }
 }
@@ -380,17 +439,17 @@ fun DspControlsCard(
                     )
                 }
                 Text(
-                    text = String.format(Locale.US, "+%.1f dB @ 2.6kHz", params.peakingGainDb),
+                    text = String.format(Locale.US, "+%.1f dB @ 2.8kHz", params.peakingGainDb),
                     style = MaterialTheme.typography.labelSmall,
                     color = TextSecondary
                 )
             }
 
             DspSliderRow(
-                label = "Pitch Shift",
+                label = "Pitch Shift (Upward)",
                 valueText = String.format(Locale.US, "%.2fx", params.pitchRatio),
                 value = params.pitchRatio,
-                range = 1.00f..1.65f,
+                range = 1.00f..2.00f,
                 accentColor = CrimsonRed,
                 testTag = "slider_pitch_shift",
                 onValueChange = onPitchChange
@@ -400,7 +459,7 @@ fun DspControlsCard(
                 label = "Tone Brightness (HPF)",
                 valueText = "${params.highPassCutoffHz.toInt()} Hz",
                 value = params.highPassCutoffHz,
-                range = 200f..600f,
+                range = 180f..600f,
                 accentColor = GoldAccent,
                 testTag = "slider_tone_brightness",
                 onValueChange = onToneCutoffChange
@@ -510,7 +569,7 @@ fun LiveEarphoneTestCard(
                         color = TextPrimary
                     )
                     Text(
-                        text = "Preview modulated female voice via AudioRecord -> AudioTrack (USAGE_VOICE_COMMUNICATION)",
+                        text = "Preview modulated female voice via AudioRecord -> AudioTrack (keeps running in background)",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary
                     )
@@ -575,16 +634,31 @@ fun LiveEarphoneTestCard(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TargetAppsAndGuideCard(
     targetPackages: Set<String>,
     installedApps: List<InstalledAppOption>,
+    isLoadingApps: Boolean,
     onTogglePackage: (String) -> Unit,
-    onAddCustomPackage: (String) -> Unit
+    onRefreshApps: () -> Unit
 ) {
-    var showAddDialog by remember { mutableStateOf(false) }
-    var customPkgInput by remember { mutableStateOf("") }
+    var searchQuery by remember { mutableStateOf("") }
+    var showHookedOnly by remember { mutableStateOf(false) }
+
+    val filteredApps = remember(installedApps, searchQuery, showHookedOnly, targetPackages) {
+        val q = searchQuery.trim().lowercase()
+        installedApps.filter { app ->
+            val matchesQuery = q.isEmpty() ||
+                app.label.lowercase().contains(q) ||
+                app.packageName.lowercase().contains(q)
+            val matchesFilter = !showHookedOnly || app.packageName in targetPackages
+            matchesQuery && matchesFilter
+        }
+    }
+
+    val hookedInstalledCount = remember(installedApps, targetPackages) {
+        installedApps.count { it.packageName in targetPackages }
+    }
 
     Surface(
         modifier = Modifier
@@ -596,7 +670,7 @@ fun TargetAppsAndGuideCard(
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -614,89 +688,216 @@ fun TargetAppsAndGuideCard(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = "HOOK TARGET APPS",
+                        text = "INSTALLED APPS (${installedApps.size})",
                         style = MaterialTheme.typography.labelMedium,
                         color = GoldAccent
                     )
                 }
 
-                OutlinedButton(
-                    onClick = { showAddDialog = true },
-                    modifier = Modifier.testTag("add_target_pkg_button"),
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, CrimsonRed.copy(alpha = 0.7f))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Add,
-                        contentDescription = "Add target package",
-                        tint = GoldAccent,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "ADD PKG",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TextPrimary
-                    )
-                }
-            }
-
-            // Combine configured target packages with discovered installed apps (WePlay pinned first)
-            val combinedPackages = remember(targetPackages, installedApps) {
-                val map = linkedMapOf<String, String>()
-                map["com.weplay.world"] = "WePlay (com.weplay.world)"
-                targetPackages.forEach { pkg ->
-                    if (!map.containsKey(pkg)) map[pkg] = pkg
-                }
-                installedApps.take(12).forEach { app ->
-                    if (!map.containsKey(app.packageName)) {
-                        map[app.packageName] = "${app.label} (${app.packageName})"
+                    OutlinedButton(
+                        onClick = { showHookedOnly = !showHookedOnly },
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (showHookedOnly) GoldAccent else BorderSubtle
+                        )
+                    ) {
+                        Text(
+                            text = if (showHookedOnly) "HOOKED ($hookedInstalledCount)" else "ALL",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (showHookedOnly) GoldAccent else TextSecondary
+                        )
+                    }
+                    IconButton(
+                        onClick = onRefreshApps,
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = "Refresh installed apps",
+                            tint = CrimsonRed
+                        )
                     }
                 }
-                map.entries.toList()
             }
 
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                combinedPackages.forEach { (pkg, displayLabel) ->
-                    val selected = pkg in targetPackages
-                    FilterChip(
-                        selected = selected,
-                        onClick = { onTogglePackage(pkg) },
-                        label = {
-                            Text(
-                                text = displayLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
-                        leadingIcon = if (selected) {
-                            {
-                                Icon(
-                                    imageVector = Icons.Filled.Shield,
-                                    contentDescription = null,
-                                    tint = GoldAccent,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            }
-                        } else null,
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = Color(0xFF250B0E),
-                            selectedLabelColor = GoldAccent,
-                            containerColor = SurfaceElevated,
-                            labelColor = TextSecondary
-                        ),
-                        border = FilterChipDefaults.filterChipBorder(
-                            enabled = true,
-                            selected = selected,
-                            selectedBorderColor = CrimsonRed,
-                            borderColor = BorderSubtle
-                        ),
-                        modifier = Modifier.testTag("target_pkg_$pkg")
+            // Search installed apps on device
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = {
+                    Text(
+                        text = "Search installed mobile apps...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextMuted
                     )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.Search,
+                        contentDescription = null,
+                        tint = GoldAccent
+                    )
+                },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("installed_apps_search"),
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = CrimsonRed,
+                    unfocusedBorderColor = BorderSubtle,
+                    focusedContainerColor = OledBlack,
+                    unfocusedContainerColor = OledBlack,
+                    focusedTextColor = TextPrimary,
+                    unfocusedTextColor = TextPrimary
+                )
+            )
+
+            // Real Installed Mobile Apps List
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 120.dp, max = 280.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(OledBlack)
+                    .border(1.dp, BorderSubtle, RoundedCornerShape(16.dp))
+            ) {
+                when {
+                    isLoadingApps -> {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularProgressIndicator(
+                                color = CrimsonRed,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = "Scanning installed apps...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+
+                    filteredApps.isEmpty() -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Apps,
+                                contentDescription = null,
+                                tint = TextMuted,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Text(
+                                text = if (showHookedOnly) {
+                                    "No installed apps selected yet. Tap ALL to select apps."
+                                } else {
+                                    "No matching installed apps found."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextMuted
+                            )
+                        }
+                    }
+
+                    else -> {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 280.dp)
+                                .padding(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(filteredApps, key = { it.packageName }) { app ->
+                                val selected = app.packageName in targetPackages
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (selected) Color(0xFF210B0E) else SurfaceCard)
+                                        .border(
+                                            width = 1.dp,
+                                            color = if (selected) CrimsonRed else BorderSubtle.copy(alpha = 0.6f),
+                                            shape = RoundedCornerShape(12.dp)
+                                        )
+                                        .clickable { onTogglePackage(app.packageName) }
+                                        .minimumInteractiveComponentSize()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                                        .testTag("installed_app_${app.packageName}"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    if (app.icon != null) {
+                                        Image(
+                                            bitmap = app.icon,
+                                            contentDescription = "${app.label} icon",
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(SurfaceElevated),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Shield,
+                                                contentDescription = null,
+                                                tint = GoldAccent,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = app.label,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = if (selected) GoldAccent else TextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = app.packageName,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TextMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+
+                                    Checkbox(
+                                        checked = selected,
+                                        onCheckedChange = { onTogglePackage(app.packageName) },
+                                        colors = CheckboxDefaults.colors(
+                                            checkedColor = CrimsonRed,
+                                            checkmarkColor = GoldAccent,
+                                            uncheckedColor = TextMuted
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -728,56 +929,11 @@ fun TargetAppsAndGuideCard(
                 }
 
                 GuideStep("1", "Install LSPatch Manager on your non-rooted phone or tablet.")
-                GuideStep("2", "In LSPatch -> Manage -> '+' -> Select target app (e.g., WePlay / com.weplay.world).")
+                GuideStep("2", "In LSPatch -> Manage -> '+' -> Select an installed app from your phone.")
                 GuideStep("3", "Choose Local or Integrated Patch Mode and embed Aether Vox as the active Xposed module.")
-                GuideStep("4", "Install the patched APK, enable 'Live Female Voice Hook' above, and adjust sliders live while inside a voice room.")
+                GuideStep("4", "Select that installed app above, keep 'Keep Working in Background' ON, and enjoy live voice modulation in calls.")
             }
         }
-    }
-
-    if (showAddDialog) {
-        AlertDialog(
-            onDismissRequest = { showAddDialog = false },
-            containerColor = SurfaceCard,
-            title = {
-                Text(
-                    text = "Add Target Package",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = TextPrimary
-                )
-            },
-            text = {
-                OutlinedTextField(
-                    value = customPkgInput,
-                    onValueChange = { customPkgInput = it },
-                    label = { Text("Package Name (e.g. com.weplay.world)") },
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = CrimsonRed,
-                        unfocusedBorderColor = BorderSubtle,
-                        focusedLabelColor = GoldAccent,
-                        focusedTextColor = TextPrimary,
-                        unfocusedTextColor = TextPrimary
-                    )
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onAddCustomPackage(customPkgInput)
-                        customPkgInput = ""
-                        showAddDialog = false
-                    }
-                ) {
-                    Text("ADD", color = GoldAccent)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAddDialog = false }) {
-                    Text("CANCEL", color = TextSecondary)
-                }
-            }
-        )
     }
 }
 

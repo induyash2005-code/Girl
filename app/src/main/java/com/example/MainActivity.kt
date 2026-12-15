@@ -1,8 +1,11 @@
 package com.example
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -12,7 +15,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -42,9 +44,16 @@ import com.example.ui.components.LiveEarphoneTestCard
 import com.example.ui.components.MasterHookCard
 import com.example.ui.components.RealTimeAudioVisualizer
 import com.example.ui.components.TargetAppsAndGuideCard
+import com.example.ui.components.VoiceCloneStudioCard
 import com.example.ui.components.VoicePresetsSection
 import com.example.ui.theme.AetherVoxTheme
 import com.example.ui.theme.OledBlack
+
+private enum class PendingMicAction {
+    NONE,
+    EARPHONE_TEST,
+    CALIBRATE_VOICE
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -77,12 +86,53 @@ fun AetherVoxScreen(
         )
     }
 
-    val permissionLauncher = rememberLauncherForActivityResult(
+    var pendingMicAction by remember { mutableStateOf(PendingMicAction.NONE) }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasMicPermission = granted
         if (granted) {
-            viewModel.toggleEarphoneTest(true)
+            when (pendingMicAction) {
+                PendingMicAction.EARPHONE_TEST -> viewModel.toggleEarphoneTest(true)
+                PendingMicAction.CALIBRATE_VOICE -> viewModel.calibrateUserBaseVoice()
+                PendingMicAction.NONE -> Unit
+            }
+        }
+        pendingMicAction = PendingMicAction.NONE
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        viewModel.setBackgroundServiceEnabled(true)
+    }
+
+    val samplePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importAndCloneSample(uri)
+        }
+    }
+
+    fun startBackgroundWithNotificationPermission(enable: Boolean) {
+        if (!enable) {
+            viewModel.setBackgroundServiceEnabled(false)
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                viewModel.setBackgroundServiceEnabled(true)
+            } else {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        } else {
+            viewModel.setBackgroundServiceEnabled(true)
         }
     }
 
@@ -113,7 +163,16 @@ fun AetherVoxScreen(
                         bypass = uiState.engine.params.bypass,
                         telemetry = uiState.engine.telemetry,
                         hookLiveNow = uiState.hookLiveNow,
-                        onToggleEnabled = viewModel::setMasterEnabled
+                        isBackgroundServiceRunning = uiState.isBackgroundServiceRunning,
+                        onToggleEnabled = viewModel::setMasterEnabled,
+                        onToggleBackgroundService = ::startBackgroundWithNotificationPermission,
+                        onOpenBatterySettings = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                )
+                            }
+                        }
                     )
                 }
 
@@ -123,6 +182,28 @@ fun AetherVoxScreen(
                         isLiveAudio = uiState.isEarphoneTestActive,
                         sampleRateHz = uiState.earphoneSampleRate,
                         pitchRatio = uiState.engine.params.pitchRatio
+                    )
+                }
+
+                item(key = "voice_clone") {
+                    VoiceCloneStudioCard(
+                        userBaseF0Hz = uiState.engine.userBaseF0Hz,
+                        clonedProfiles = uiState.engine.clonedProfiles,
+                        activeCloneId = uiState.engine.activeCloneId,
+                        status = uiState.cloneStatus,
+                        onPickSampleClick = {
+                            samplePickerLauncher.launch(arrayOf("audio/*"))
+                        },
+                        onCalibrateMyVoiceClick = {
+                            if (hasMicPermission) {
+                                viewModel.calibrateUserBaseVoice()
+                            } else {
+                                pendingMicAction = PendingMicAction.CALIBRATE_VOICE
+                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        },
+                        onApplyClone = viewModel::applyClonedProfile,
+                        onDeleteClone = viewModel::deleteClonedProfile
                     )
                 }
 
@@ -152,7 +233,8 @@ fun AetherVoxScreen(
                             if (hasMicPermission) {
                                 viewModel.toggleEarphoneTest(true)
                             } else {
-                                permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                pendingMicAction = PendingMicAction.EARPHONE_TEST
+                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                             }
                         },
                         onStopTest = { viewModel.toggleEarphoneTest(false) }
@@ -163,8 +245,9 @@ fun AetherVoxScreen(
                     TargetAppsAndGuideCard(
                         targetPackages = uiState.engine.targetPackages,
                         installedApps = uiState.installedApps,
+                        isLoadingApps = uiState.isLoadingApps,
                         onTogglePackage = viewModel::toggleTargetPackage,
-                        onAddCustomPackage = viewModel::addTargetPackage
+                        onRefreshApps = viewModel::loadInstalledTargetCandidates
                     )
                 }
             }

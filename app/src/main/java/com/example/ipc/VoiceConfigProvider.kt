@@ -41,6 +41,8 @@ class VoiceConfigProvider : ContentProvider() {
                 AetherVoxContract.COL_PITCH_RATIO,
                 AetherVoxContract.COL_HIGH_PASS_HZ,
                 AetherVoxContract.COL_PEAKING_DB,
+                AetherVoxContract.COL_CHEST_CUT_DB,
+                AetherVoxContract.COL_AIR_BOOST_DB,
                 AetherVoxContract.COL_MIC_GAIN,
                 AetherVoxContract.COL_BYPASS,
                 AetherVoxContract.COL_TARGET_PACKAGES
@@ -52,6 +54,8 @@ class VoiceConfigProvider : ContentProvider() {
                 params.pitchRatio,
                 params.highPassCutoffHz,
                 params.peakingGainDb,
+                params.chestCutDb,
+                params.airBoostDb,
                 params.micGain,
                 if (params.bypass) 1 else 0,
                 state.targetPackages.joinToString(",")
